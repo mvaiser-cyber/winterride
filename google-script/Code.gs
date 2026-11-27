@@ -13,6 +13,8 @@
  *                (Old "code" / "personal_link" columns from the first version are no longer used.)
  *   Answers    — one row per household per date, written by the website.
  *   Checklist  — the shared planning checklist (ticked on the site; edit item text here).
+ *   CostSplit  — the cost-split calculator settings (cabin cost, pet fee, shares, each household's
+ *                adults/children/infants/dogs). Saved from the site by the admin only.
  *   History    — every change ever made on the site: when, which household, device type, what.
  *   Settings   — admin_pin: the PIN the admin household types on the site to edit every row
  *                and see hidden households. Change it here any time.
@@ -105,6 +107,8 @@ function setup() {
     hi.setFrozenRows(1);
     hi.getRange(1, 1, 1, 8).setFontWeight('bold');
   }
+
+  costSheet_(ss);
 
   let s = ss.getSheetByName('Settings');
   if (!s) s = ss.insertSheet('Settings');
@@ -201,6 +205,11 @@ function doPost(e) {
       });
     }
 
+    if (body.split) {
+      if (!admin) refused++;
+      else saveSplit_(ss, body.split, hs, now, by, device, log);
+    }
+
     if (log.length) {
       const hist = ss.getSheetByName('History');
       if (hist) log.forEach(r => hist.appendRow(r));
@@ -262,6 +271,7 @@ function state_(admin, hs) {
   return {
     ok: true,
     admin: admin,
+    split: readSplit_(ids),
     checklist: checklist,
     history: history,
     households: visible.map(x => {
@@ -285,6 +295,77 @@ function isAdminPin_(pin) {
   const ok = real.length >= 4 && pin === real;
   if (!ok) cache.put('pinfails', String(fails + 1), 3600);
   return ok;
+}
+
+/* ---- Cost split (admin-only settings, shared with everyone) ---- */
+function costSheet_(ss) {
+  let cs = ss.getSheetByName('CostSplit');
+  if (!cs) cs = ss.insertSheet('CostSplit');
+  if (cs.getLastRow() === 0) {
+    cs.getRange('A:B').setNumberFormat('@');
+    cs.appendRow(['setting', 'value', 'updated_at', 'updated_by']);
+    cs.setFrozenRows(1);
+    cs.getRange(1, 1, 1, 4).setFontWeight('bold');
+  }
+  return cs;
+}
+
+function readSplit_(ids) {
+  const cs = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('CostSplit');
+  if (!cs || cs.getLastRow() < 2) return null;
+  const out = { comps: {}, dogs: {} };
+  cs.getDataRange().getValues().slice(1).forEach(r => {
+    const k = String(r[0]).trim(), v = String(r[1]).trim();
+    if (!k) return;
+    if (k.indexOf('comp:') === 0) {
+      const hid = k.slice(5);
+      if (!ids[hid] || !v) return;
+      const [a, c, i] = v.split(',').map(Number);
+      out.comps[hid] = { a: a || 0, c: c || 0, i: i || 0 };
+    } else if (k.indexOf('dogs:') === 0) {
+      const hid = k.slice(5);
+      if (ids[hid] && Number(v)) out.dogs[hid] = Number(v);
+    } else if (['total', 'pet', 'wa', 'wc', 'wi'].indexOf(k) >= 0 && v !== '') {
+      out[k] = Number(v);
+    }
+  });
+  return out;
+}
+
+function saveSplit_(ss, sp, hs, now, by, device, log) {
+  const cs = costSheet_(ss);
+  const rows = cs.getDataRange().getValues();
+  const at = {};
+  for (let i = 1; i < rows.length; i++) at[String(rows[i][0]).trim()] = i + 1;
+  const want = {};
+  const n = (v, max) => { v = Number(v); return isFinite(v) && v >= 0 && v <= max ? String(Math.round(v * 100) / 100) : null; };
+  [['total', 1000000], ['pet', 100000], ['wa', 2], ['wc', 2], ['wi', 2]].forEach(([k, max]) => {
+    if (sp[k] !== undefined) { const v = n(sp[k], max); if (v !== null) want[k] = v; }
+  });
+  const known = {};
+  hs.forEach(h => { known[h.id] = h.name; });
+  Object.keys(sp.comps || {}).forEach(hid => {
+    if (!known[hid]) return;
+    const c = sp.comps[hid];
+    if (c === null) { want['comp:' + hid] = ''; return; }
+    const a = n(c.a, 40), ch = n(c.c, 40), i = n(c.i, 40);
+    if (a !== null && ch !== null && i !== null) want['comp:' + hid] = a + ',' + ch + ',' + i;
+  });
+  Object.keys(sp.dogs || {}).forEach(hid => {
+    if (!known[hid]) return;
+    const v = n(sp.dogs[hid], 10);
+    if (v !== null) want['dogs:' + hid] = v;
+  });
+  const changed = [];
+  Object.keys(want).forEach(k => {
+    const old = at[k] ? String(rows[at[k] - 1][1]).trim() : '';
+    if (old === want[k]) return;
+    if (at[k]) cs.getRange(at[k], 1, 1, 4).setValues([[k, want[k], now, by]]);
+    else { cs.appendRow([k, want[k], now, by]); at[k] = cs.getLastRow(); }
+    const label = k.indexOf(':') > 0 ? (k.split(':')[0] === 'comp' ? 'people' : 'dogs') + ' ' + known[k.split(':')[1]] : k;
+    changed.push(label + ' ' + (old || '–') + ' → ' + (want[k] || 'from answers'));
+  });
+  if (changed.length) log.push([now, by, device, 'Cost split: ' + changed.join('; ').slice(0, 300), '', '', '', '']);
 }
 
 function describe_(answer, people) {
