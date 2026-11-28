@@ -9,4 +9,4 @@ node gen.js map.svg
 ```
 
 Edit the `stops` list in `gen.js` (e.g. the cabin's coordinates once it's booked), regenerate,
-and replace the `<svg>…</svg>` inside `<figure class="mapfig">` in `index.html`.
+and replace the `<svg>…</svg>` inside `<figure class="mapfig">` in `src/index.html`, then re-encrypt (see tools/lock).

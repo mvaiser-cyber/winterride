@@ -16,11 +16,12 @@
  *   CostSplit  — the cost-split calculator settings (cabin cost, pet fee, shares, each household's
  *                adults/children/infants/dogs). Saved from the site by the admin only.
  *   History    — every change ever made on the site: when, which household, device type, what.
- *   Settings   — admin_pin: the PIN the admin household types on the site to edit every row
- *                and see hidden households. Change it here any time.
+ *   Settings   — site_code: the private code that unlocks the website. NOTHING can be read or
+ *                changed without it. It must match the code the website was encrypted with.
+ *                (admin_pin is no longer used: the site code gives full access.)
  *
- * Everyone picks their household on the site (honour system) and can change only that row.
- * The admin household needs the PIN.
+ * The site is private: only someone with the site code can read or change anything, and they
+ * can edit every household's row.
  */
 
 
@@ -115,24 +116,20 @@ function setup() {
   if (s.getLastRow() === 0) {
     s.getRange('A:B').setNumberFormat('@');
     s.appendRow(['setting', 'value']);
-    s.appendRow(['admin_pin', String(100000 + Math.floor(Math.random() * 900000))]);
     s.getRange(1, 1, 1, 2).setFontWeight('bold');
-    s.autoResizeColumns(1, 2);
   }
+  if (setting_('site_code') === null) s.appendRow(['site_code', '']);
+  s.autoResizeColumns(1, 2);
 
   const blank = ss.getSheetByName('Sheet1');
   if (blank && blank.getLastRow() === 0 && ss.getSheets().length > 1) ss.deleteSheet(blank);
 }
 
-/** Website reads everything: GET (optionally ?pin=ADMINPIN for the admin view) */
+/** Website reads everything: GET ?code=SITECODE */
 function doGet(e) {
-  const pin = e && e.parameter && e.parameter.pin;
-  let admin = false;
-  if (pin) {
-    admin = isAdminPin_(pin);
-    if (!admin) return json_({ ok: false, error: 'bad_pin' });
-  }
-  return json_(state_(admin, households_()));
+  const err = siteCodeError_(e && e.parameter && e.parameter.code);
+  if (err) return json_({ ok: false, error: err });
+  return json_(state_(true, households_()));
 }
 
 /**
@@ -148,12 +145,10 @@ function doPost(e) {
   const lock = LockService.getScriptLock();
   lock.waitLock(15000);
   try {
+    const err = siteCodeError_(body.code);
+    if (err) return json_({ ok: false, error: err });
     const hs = households_();
-    const admin = body.pin ? isAdminPin_(body.pin) : false;
-    if (body.pin && !admin) return json_({ ok: false, error: 'bad_pin' });
-    const as = admin ? null : hs.find(x => x.id === body.as && !x.hidden && !x.admin);
-    if (!admin && !as) return json_({ ok: false, error: 'choose_household' });
-    const by = admin ? 'admin' : as.name;
+    const admin = true, as = null, by = 'owner';
     const device = String(body.device || '').replace(/[\r\n\t]/g, ' ').slice(0, 60);
     const ss = SpreadsheetApp.getActiveSpreadsheet();
     const log = [];
@@ -283,18 +278,27 @@ function state_(admin, hs) {
   };
 }
 
-/** Checks the admin PIN from the Settings tab. Locks out for an hour after 20 wrong tries. */
-function isAdminPin_(pin) {
-  pin = String(pin || '').trim();
-  const cache = CacheService.getScriptCache();
-  const fails = Number(cache.get('pinfails') || 0);
-  if (!pin || fails >= 20) return false;
+/** Value of a row in the Settings tab, or null if the row doesn't exist. */
+function setting_(name) {
   const s = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('Settings');
-  let real = '';
-  if (s) s.getDataRange().getValues().forEach(r => { if (String(r[0]).trim() === 'admin_pin') real = String(r[1]).trim(); });
-  const ok = real.length >= 4 && pin === real;
-  if (!ok) cache.put('pinfails', String(fails + 1), 3600);
-  return ok;
+  if (!s || s.getLastRow() === 0) return null;
+  let v = null;
+  s.getDataRange().getValues().forEach(r => { if (String(r[0]).trim() === name) v = String(r[1]).trim(); });
+  return v;
+}
+
+/** '' if the code matches Settings → site_code. Locks out for an hour after 20 wrong tries. */
+function siteCodeError_(code) {
+  const real = setting_('site_code') || '';
+  if (real.length < 4) return 'site_code_not_set';
+  const cache = CacheService.getScriptCache();
+  const fails = Number(cache.get('codefails') || 0);
+  if (fails >= 20) return 'locked_out';
+  if (String(code || '') !== real) {
+    cache.put('codefails', String(fails + 1), 3600);
+    return 'bad_code';
+  }
+  return '';
 }
 
 /* ---- Cost split (admin-only settings, shared with everyone) ---- */
