@@ -24,6 +24,10 @@ async function tryCode(code,remember){
  try{sessionStorage.setItem(K,code);if(remember)localStorage.setItem(K,code);else localStorage.removeItem(K)}catch(e){}
  show(html)}
 (async()=>{let saved='';try{saved=localStorage.getItem(K)||sessionStorage.getItem(K)||''}catch(e){}
+ /* One-tap link: https://…/#code=XXXX (the part after # is never sent to the server). */
+ const m=location.hash.match(/(?:^#|&)code=([^&]+)/);
+ if(m){const c=decodeURIComponent(m[1]);try{history.replaceState(null,'',location.pathname+location.search)}catch(e){}
+  try{await tryCode(c,true);return}catch(e){document.getElementById('err').textContent='That link\'s code is wrong. Type the code instead.'}}
  if(saved){try{await tryCode(saved,!!localStorage.getItem(K));return}catch(e){try{localStorage.removeItem(K);sessionStorage.removeItem(K)}catch(_){}}}})();
 document.getElementById('f').addEventListener('submit',async e=>{e.preventDefault();const b=document.getElementById('go'),err=document.getElementById('err');
  b.disabled=true;b.textContent='Unlocking…';err.textContent='';
